@@ -1,8 +1,18 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from .logging import configure_logging, logger
 from .middleware import CorrelationIdMiddleware
-from .errors import http_exception_handler, validation_exception_handler, unhandled_exception_handler, UpstreamTimeout, upstream_timeout_handler
+from .errors import (
+    AppError,
+    app_error_handler,
+    http_exception_handler,
+    validation_exception_handler,
+    unhandled_exception_handler,
+    UpstreamTimeout,
+    upstream_timeout_handler,
+)
 from .db import Base, engine
 from .api.router import api_router
 from .settings import settings
@@ -30,14 +40,12 @@ def create_app() -> FastAPI:
     )
 
     # Error handlers
+    app.add_exception_handler(AppError, app_error_handler)
     app.add_exception_handler(UpstreamTimeout, upstream_timeout_handler)
-    app.add_exception_handler(Exception, unhandled_exception_handler)
-
-    # FastAPI-native
-    from fastapi.exceptions import RequestValidationError
-    from fastapi import HTTPException as FastAPIHTTPException
-    app.add_exception_handler(FastAPIHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
+    app.add_exception_handler(ValidationError, validation_exception_handler)
+    app.add_exception_handler(HTTPException, http_exception_handler)
+    app.add_exception_handler(Exception, unhandled_exception_handler)
 
     app.include_router(api_router)
     logger.info("app_started", level=settings.log_level)

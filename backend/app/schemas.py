@@ -34,7 +34,6 @@ class AskRequest(BaseModel):
     top_k: Optional[int] = Field(None, description="Override default top_k")
 
 class RetrievalChunk(BaseModel):
-    document_id: int
     title: str
     source: str
     chunk_index: int

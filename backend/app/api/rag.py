@@ -1,4 +1,4 @@
-from fastapi import Request, APIRouter, Depends, UploadFile, File, Form, HTTPException
+from fastapi import Request, APIRouter, Depends, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from typing import Optional
 from io import BytesIO
@@ -12,6 +12,7 @@ from ..services.openai_client import OpenAIClient
 from ..services.qdrant_client import QdrantWrapper
 from ..services.rag_service import RAGService
 from ..settings import settings
+from ..errors import BadRequestError, TranscriptionError
 
 router = APIRouter(prefix="/rag", tags=["rag"])
 
@@ -55,13 +56,13 @@ async def ask(
     svc: RAGService = Depends(get_service),
 ):
     """
-    Aceita:
+    Suporta:
     - application/json: {"question": "...", "top_k": 5}
-    - multipart/form-data: campos de formulário + arquivo `audio`
+    - multipart/form-data: campos + arquivo de áudio (campo 'audio')
     """
     query_text: Optional[str] = None
 
-    # Caso JSON (sem áudio)
+    # JSON puro (sem multipart)
     if (
         audio is None
         and (question is None)
@@ -70,28 +71,29 @@ async def ask(
         try:
             data = await request.json()
         except Exception:
-            raise HTTPException(status_code=400, detail="Invalid JSON body.")
-        question = (data.get("question") or None)
+            raise BadRequestError("Invalid JSON body.")
+        question = data.get("question") or None
         top_k = data.get("top_k") or top_k
 
+    # Áudio enviado
     if audio is not None:
         try:
             raw = await audio.read()
             if not raw:
-                raise HTTPException(status_code=400, detail="Empty audio.")
+                raise BadRequestError("Empty audio.")
             transcript = transcribe_webm_audio(raw, filename=audio.filename or "recording.webm")
             if not transcript:
-                raise HTTPException(status_code=500, detail="Transcription failed.")
+                raise TranscriptionError()
             query_text = transcript
         finally:
             await audio.close()
     elif question:
         query_text = question.strip()
     else:
-        raise HTTPException(status_code=400, detail="Provide `question` or `audio`.")
+        raise BadRequestError("Provide `question` or `audio`.")
 
     if not query_text:
-        raise HTTPException(status_code=400, detail="Empty query text after processing.")
+        raise BadRequestError("Empty query text after processing.")
 
     k = top_k or settings.retrieval_top_k
     hits = svc.retrieve(query_text, top_k=k)
@@ -99,14 +101,14 @@ async def ask(
 
     citations = [
         RetrievalChunk(
-            document_id=c["document_id"],
             title=c["title"],
-            source=c["source"],
+            source=c["type"],
             chunk_index=c["chunk_index"],
             score=float(c["score"]),
         )
         for c in contexts
     ]
+
     diagnostics = {
         "top_k": k,
         "threshold": settings.retrieval_score_threshold,
@@ -114,4 +116,5 @@ async def ask(
         "kept": len(contexts),
         "scores": [float(s) for _, s in hits],
     }
+
     return AskResponse(answer=answer, citations=citations, retrieval=diagnostics)
